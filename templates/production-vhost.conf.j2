@@ -1,0 +1,13 @@
+<VirtualHost *:80>
+    ServerName i4gic2024.com
+    DocumentRoot /var/www/html/production/public
+
+    <Directory /var/www/html/production/public>
+        Options Indexes FollowSymLinks
+        AllowOverride All
+        Require all granted
+    </Directory>
+
+    ErrorLog ${APACHE_LOG_DIR}/production-error.log
+    CustomLog ${APACHE_LOG_DIR}/production-access.log combined
+</VirtualHost>

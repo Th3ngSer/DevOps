@@ -1,0 +1,13 @@
+<VirtualHost *:80>
+    ServerName i4gic2024.staging
+    DocumentRoot /var/www/html/staging/public
+
+    <Directory /var/www/html/staging/public>
+        Options Indexes FollowSymLinks
+        AllowOverride All
+        Require all granted
+    </Directory>
+
+    ErrorLog ${APACHE_LOG_DIR}/staging-error.log
+    CustomLog ${APACHE_LOG_DIR}/staging-access.log combined
+</VirtualHost>

@@ -1,0 +1,223 @@
+---
+- name: Advanced Deployment of Dual Laravel Environments (Staging & Production)
+  hosts: webservers
+  become: true
+  vars:
+    git_repo_url: "https://github.com/taltongsreng/i4gic2024.git"
+    web_user: "www-data" # Standard Apache user on Ubuntu/Debian
+    
+  tasks:
+    # ==========================================
+    # ENVIRONMENT & APACHE CHECKUP
+    # ==========================================
+    - name: Ensure Apache2 is installed and running
+      apt:
+        name: apache2
+        state: present
+        update_cache: yes
+
+    - name: Verify Apache2 service state
+      service:
+        name: apache2
+        state: started
+        enabled: yes
+
+    - name: Install required baseline PHP extensions and tools
+      apt:
+        name:
+          - php
+          - libapache2-mod-php
+          - php-xml
+          - php-mysql
+          - php-mbstring
+          - php-curl
+          - php-zip
+          - php-bcmath
+          - composer
+          - npm
+          - git
+          - unzip
+          - mariadb-server
+          - python3-pymysql
+        state: present
+
+    - name: Enable Apache rewrite module (required by Laravel)
+      apache2_module:
+        name: rewrite
+        state: present
+      notify: Reload Apache
+
+    # ==========================================
+    # CHECKUP: Is Apache already serving the 2 sites?
+    # ==========================================
+    - name: CHECKUP | List currently enabled Apache sites
+      command: apache2ctl -S
+      register: apache_vhost_status
+      changed_when: false
+      failed_when: false
+
+    - name: CHECKUP | Report existing virtual host configuration
+      debug:
+        msg: "{{ apache_vhost_status.stdout_lines }}"
+
+    # ==========================================
+    # DATABASES
+    # ==========================================
+    - name: Ensure MariaDB service is running
+      service:
+        name: mariadb
+        state: started
+        enabled: yes
+
+    - name: Create the staging and production databases
+      community.mysql.mysql_db:
+        name: "{{ item }}"
+        state: present
+        login_unix_socket: /var/run/mysqld/mysqld.sock
+      loop:
+        - staging_db
+        - prod_db
+
+    # ==========================================
+    # SITE 1: STAGING ENVIRONMENT
+    # ==========================================
+    - name: STAGING | Create root directory with correct permissions
+      file:
+        path: /var/www/html/staging
+        state: directory
+        owner: "{{ web_user }}"
+        group: "{{ web_user }}"
+        mode: '0755'
+
+    - name: STAGING | Clone or pull latest application repository
+      git:
+        repo: "{{ git_repo_url }}"
+        dest: /var/www/html/staging
+        version: main
+        force: yes
+      become_user: "{{ web_user }}"
+      register: staging_git_output
+
+    - name: STAGING | Configure environment file (.env)
+      template:
+        src: staging.env.j2
+        dest: /var/www/html/staging/.env
+        owner: "{{ web_user }}"
+        group: "{{ web_user }}"
+        mode: '0640'
+
+    - name: STAGING | Execute Composer and NPM build pipelines
+      shell: |
+        composer install --no-interaction --prefer-dist --optimize-autoloader
+        npm install
+        npm run build
+        php artisan key:generate --force
+      args:
+        chdir: /var/www/html/staging
+      become_user: "{{ web_user }}"
+      register: staging_build_output
+
+    - name: STAGING | Deploy Apache virtual host (root -> staging/public)
+      template:
+        src: staging-vhost.conf.j2
+        dest: /etc/apache2/sites-available/staging.conf
+        mode: '0644'
+      notify: Reload Apache
+
+    - name: STAGING | Enable the staging site
+      command: a2ensite staging.conf
+      args:
+        creates: /etc/apache2/sites-enabled/staging.conf
+      notify: Reload Apache
+
+    # ==========================================
+    # SITE 2: PRODUCTION ENVIRONMENT
+    # ==========================================
+    - name: PRODUCTION | Create root directory
+      file:
+        path: /var/www/html/production
+        state: directory
+        owner: "{{ web_user }}"
+        group: "{{ web_user }}"
+        mode: '0755'
+
+    - name: PRODUCTION | Clone or pull latest application repository
+      git:
+        repo: "{{ git_repo_url }}"
+        dest: /var/www/html/production
+        version: main
+        force: yes
+      become_user: "{{ web_user }}"
+      register: prod_git_output
+
+    - name: PRODUCTION | Configure environment file (.env)
+      template:
+        src: prod.env.j2
+        dest: /var/www/html/production/.env
+        owner: "{{ web_user }}"
+        group: "{{ web_user }}"
+        mode: '0640'
+
+    - name: PRODUCTION | Execute Composer and NPM build pipelines
+      shell: |
+        composer install --no-interaction --no-dev --prefer-dist --optimize-autoloader
+        npm install
+        npm run build
+        php artisan key:generate --force
+      args:
+        chdir: /var/www/html/production
+      become_user: "{{ web_user }}"
+      register: prod_build_output
+
+    - name: PRODUCTION | Deploy Apache virtual host (root -> production/public)
+      template:
+        src: production-vhost.conf.j2
+        dest: /etc/apache2/sites-available/production.conf
+        mode: '0644'
+      notify: Reload Apache
+
+    - name: PRODUCTION | Enable the production site
+      command: a2ensite production.conf
+      args:
+        creates: /etc/apache2/sites-enabled/production.conf
+      notify: Reload Apache
+
+    - name: Disable the default Apache site to avoid conflicts
+      command: a2dissite 000-default.conf
+      args:
+        removes: /etc/apache2/sites-enabled/000-default.conf
+      notify: Reload Apache
+
+    # ==========================================
+    # REPORTING & DELIVERY
+    # ==========================================
+    - name: Send email report containing pipeline compilation outputs
+      mail:
+        host: localhost
+        port: 25
+        to: professor@itc.edu.kh # Change to your target email
+        subject: "Ansible Deployment Report: Laravel Sites Status"
+        body: |
+          Hello,
+
+          The automated Ansible campaign has finished running execution checks.
+
+          [STAGING BUILD STATUS]
+          Changed: {{ staging_git_output.changed }}
+          Log Output:
+          {{ staging_build_output.stdout }}
+
+          [PRODUCTION BUILD STATUS]
+          Changed: {{ prod_git_output.changed }}
+          Log Output:
+          {{ prod_build_output.stdout }}
+      delegate_to: localhost
+
+  # ==========================================
+  # HANDLERS
+  # ==========================================
+  handlers:
+    - name: Reload Apache
+      service:
+        name: apache2
+        state: reloaded
